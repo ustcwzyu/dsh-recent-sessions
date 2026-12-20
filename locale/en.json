@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Recent sessions",
-    "description": "Shows unarchived sessions by last update above the workspace list. Click the heading to collapse or the count to choose 1–20 rows on this device (default 5). Hover for the directory or right-click for native actions. For DSH 0.3.0-rc.4 only."
+    "description": "Shows unarchived sessions by last update. Return to the previous session in this window, collapse the list or choose 1–20 rows (default 5). Hover for the directory or right-click for native actions. For DSH 0.3.0-rc.4 only."
   },
   "config": { "defaultLimit": "Default number of sessions (1–20) before a local choice is made." }
 }

@@ -1,6 +1,6 @@
 {
   "name": "dsh-recent-sessions",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "description": "A collapsible list of recent conversations across DeepSeek Harness workspaces, with native session actions.",
   "type": "module",
   "repository": "github:ustcwzyu/dsh-recent-sessions",

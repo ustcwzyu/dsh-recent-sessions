@@ -3,6 +3,11 @@
   margin-block-end: 6px;
   color: var(--dsw-alias-label-primary);
 }
+/* Hide only an expanded group with no valid projection. Keep its toggle
+   mounted so a folded group remains keyboard accessible. */
+.drs-group:has(> .drs-content:not([hidden]):empty) { display: none; }
+.drs-unavailable { margin: 4px 10px 8px; color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.drs-list:not(:empty) + .drs-unavailable { display: none; }
 .drs-heading {
   display: flex;
   align-items: center;
@@ -10,7 +15,7 @@
   padding-inline: 3px 6px;
   gap: 4px;
 }
-.drs-toggle, .drs-count {
+.drs-toggle, .drs-count, .drs-back {
   border: 0;
   background: transparent;
   border-radius: 8px;
@@ -32,6 +37,24 @@
   white-space: nowrap;
 }
 .drs-toggle svg { color: var(--dsw-alias-label-secondary); flex: none; }
+.drs-title, .drs-short { overflow: hidden; text-overflow: ellipsis; }
+.drs-short { display: none; }
+@container (width < 246px) {
+  .drs-title { display: none; }
+  .drs-short { display: block; }
+}
+.drs-back {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 28px;
+  padding: 0;
+  color: var(--dsw-alias-label-secondary);
+}
+@container (width < 195px) {
+  .drs-heading { padding-inline: 0; gap: 0; }
+  .drs-toggle { padding-inline: 2px; gap: 2px; }
+  .drs-heading .drs-count { padding-inline: 0; }
+}
 .drs-toggle[aria-expanded="false"] svg { transform: rotate(-90deg); }
 @media (prefers-reduced-motion: no-preference) {
   .drs-toggle svg { transition: transform 140ms ease-out; }
@@ -44,12 +67,12 @@
   font-variant-numeric: tabular-nums;
 }
 .drs-count option { background: var(--dsw-alias-bg-overlay); color: var(--dsw-alias-label-primary); }
-.drs-toggle:focus-visible, .drs-count:focus-visible {
+.drs-toggle:focus-visible, .drs-count:focus-visible, .drs-back:focus-visible {
   outline: 2px solid var(--dsw-alias-brand-primary);
   outline-offset: -2px;
 }
 @media (hover: hover) {
-  .drs-toggle:hover, .drs-count:hover { background: var(--dsw-alias-interactive-bg-hover); }
+  .drs-toggle:hover, .drs-count:hover, .drs-back:hover { background: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, currentColor 8%, transparent)); }
 }
 .drs-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; margin-top: 2px; }
 .drs-folder {
@@ -63,6 +86,8 @@
   line-height: 16px;
 }
 .drs-folder svg { flex: none; }
+.drs-distinct { max-width: min(110px, 33cqi); }
+.drs-distinct svg { display: none; }
 .drs-folder bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @container (width < 230px) { .drs-folder svg { display: none; } }
 @container (width < 205px) { .drs-folder { display: none; } }

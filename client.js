@@ -5,9 +5,55 @@ window.__ModuleLoader__.load({
     const ignore = () => {}
 const MAX_ROWS = 20
 
+function directoryLabels(paths) {
+  const parts = paths.map(path => typeof path === 'string' ? path.split(/[\\/]+/).filter(Boolean) : [])
+  return parts.map((own, index) => {
+    if (!own.length) return folderName(paths[index])
+    let depth = 1
+    for (const other of parts) {
+      if (own === other) continue
+      let common = 0
+      while (common < own.length && common < other.length && own.at(-1-common) === other.at(-1-common)) common++
+      if (common !== own.length || common !== other.length) depth = Math.max(depth, common + 1)
+    }
+    return own.slice(-depth).join('/')
+  })
+}
+
+function eligible(row, id) {
+  return !!row && (!row.id || row.id === id) && !row.blank && !row.archived &&
+    row.origin !== 'subagent' && row.origin !== 'side' && Number.isFinite(row.updatedAt)
+}
+
 function folderName(path) {
   if (typeof path !== 'string' || !path) return ''
   return path.split(/[\\/]+/).filter(Boolean).at(-1) ?? path
+}
+
+function foregroundPair(list, archived, previous, suspended = false) {
+  const kept = keptRows(list, archived, previous, 2)
+  if (suspended || (kept[0] && list.byId[kept[0]].retainedBy?.mainView > 0)) return kept
+  let current
+  for (const id of list.ids) {
+    const row = list.byId[id]
+    if (!(row?.retainedBy?.mainView > 0)) continue
+    if (current && id !== current) return kept
+    current = id
+  }
+  if (!current || !eligible(list.byId[current], current) || archived.includes(current)) return kept
+  return kept[0] ? [current, kept[0]] : [current]
+}
+
+function hasRows(list, archived) {
+  const excluded = archived.length > 32 ? new Set(archived) : null
+  return list.ids.some(id => eligible(list.byId[id], id) && !(excluded ? excluded.has(id) : archived.includes(id)))
+}
+
+function keptRows(list, archived, ids, limit) {
+  // Freeze only IDs, never the underlying data or membership. At most 20 probes,
+  // without building a second full index on every snapshot.
+  const valid = ids.filter(id => eligible(list.byId[id], id) && !archived.includes(id))
+  return valid.filter(id => list.ids.includes(id)).slice(0, limit)
 }
 
 function limitOf(value, fallback = 5) {
@@ -38,12 +84,17 @@ function projectList(view, ids) {
 
 function recentIds(ids, byId, archived, count) {
   const limit = limitOf(count)
-  const excluded = new Set(archived)
+  const excluded = archived.length ? new Set(archived) : null
   const top = []
   for (const id of ids) {
     const row = byId[id]
-    if (!row || row.blank || row.origin === 'subagent' || row.origin === 'side' ||
-        !Number.isFinite(row.updatedAt) || excluded.has(id)) continue
+    if (!eligible(row, id) || excluded?.has(id)) continue
+    // Most updates do not cross the cutoff. Avoid all binary-search lookups in that case.
+    if (top.length === limit) {
+      const last = top[limit - 1]
+      const cutoff = byId[last].updatedAt
+      if (row.updatedAt < cutoff || (row.updatedAt === cutoff && id >= last)) continue
+    }
     let lo = 0
     let hi = top.length
     while (lo < hi) {
@@ -62,19 +113,30 @@ function recentIds(ids, byId, archived, count) {
 
 function showsRecent(view) {
   return !!view?.workspaceReady && view.list?.phase === 'ready' &&
-    Array.isArray(view.list.ids) && !!view.rowState && view.rowState.archivedFilter !== 'only' &&
+    Array.isArray(view.list.ids) && !!view.list.byId && typeof view.list.byId === 'object' &&
+    Array.isArray(view.rowState?.archivedSessionIds) && Array.isArray(view.rowState.pinnedSessionIds) &&
+    view.rowState.archivedFilter !== 'only' &&
     (Array.isArray(view.workspaces) || Array.isArray(view.sessionIds))
 }
 function sidebar(React, css, model) {
   const { createElement: h, cloneElement, isValidElement, Children } = React
-  const { MAX_ROWS, limitOf, recentIds, projectList, showsRecent, folderName } = model
+  const { MAX_ROWS, limitOf, recentIds, projectList, showsRecent, directoryLabels,
+    foregroundPair, hasRows, keptRows } = model
   const slot = 'sidebar.workspaces'
   const trailing = 'sidebar.session.row.trailing'
   const ns = 'dsh-recent-sessions'
+  // Shared by independent client factories during hot replacement. Never stamp
+  // the native component or slot entry with plugin metadata.
+  const owner = Symbol.for(`${ns}.workspace`)
+  const rendererIds = new WeakMap()
+  let rendererId = 0
+  const callable = component => typeof component === 'function' && !component.prototype?.isReactComponent
   const Directory = React.createContext(null)
   const messages = {
-    zh: { heading: '最近会话', limit: '最近会话展示条数', count: '{n} 条', order: '按最后更新时间排序' },
-    en: { heading: 'Recent sessions', limit: 'Number of recent sessions', count: '{n}', order: 'Sorted by last update' },
+    zh: { heading: '最近会话', short: '最近会话', limit: '最近会话展示条数', count: '{n} 条', order: '按最后更新时间排序',
+      back: '返回上个会话', untitled: '未命名会话', unavailable: '当前范围内没有可打开的会话' },
+    en: { heading: 'Recent sessions', short: 'Recent', limit: 'Number of recent sessions', count: '{n}', order: 'Sorted by last update',
+      back: 'Back to previous session', untitled: 'Untitled session', unavailable: 'No accessible sessions in this range' },
   }
 
   function read(key) {
@@ -91,10 +153,9 @@ function sidebar(React, css, model) {
   // Only the rows inside our provider get the small folder label. DSH already
   // renders the full working directory and title in the native hover card.
   function Folder() {
-    const path = React.useContext(Directory)
-    const name = folderName(path)
+    const { path, name, distinct } = React.useContext(Directory) ?? {}
     if (!name) return null
-    return h('span', { className: 'drs-folder', title: path, 'aria-label': path },
+    return h('span', { className: distinct ? 'drs-folder drs-distinct' : 'drs-folder', title: path, 'aria-label': path },
       h('svg', { viewBox: '0 0 16 16', width: 12, height: 12, fill: 'none',
         stroke: 'currentColor', strokeWidth: 1.25, 'aria-hidden': true },
       h('path', { d: 'M1.5 4a1 1 0 0 1 1-1H6l1.6 1.7h5.9a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1Z' })),
@@ -104,75 +165,172 @@ function sidebar(React, css, model) {
   // This version of DSH exposes the browser, not a public row factory. The
   // native tree's React elements (not DOM nodes) already carry all row props.
   // Keep their type, refs, action slots, opener and hover group intact.
-  function collectRows(children, map) {
+  function collectRows(children, map, open) {
+    let valid = true
     Children.forEach(children, child => {
-      if (!isValidElement(child)) return
+      if (!valid || !isValidElement(child)) return
       const { node, onOpen } = child.props
-      if (node && typeof onOpen === 'function') map.set(node.id, child)
-      else if (child.props.children) collectRows(child.props.children, map)
+      if (node && typeof onOpen === 'function') {
+        if (map.has(node.id) || onOpen !== open) valid = false
+        else map.set(node.id, child)
+      } else if (child.props.children) valid = collectRows(child.props.children, map, open)
     })
+    return valid
   }
 
-  function NativeRows({ view, ids, heading }) {
+  function CheckedRow({ row, directory, useSessionAccess }) {
+    if (!useSessionAccess(row.props.node.id, 'session/follow') || row.props.node.archived) return null
+    // Keep the native click, context menu, rename and drag-to-copy. No synthetic
+    // reorder or scroll side effects reach the real workspace.
+    return h(Directory.Provider, { value: directory }, cloneElement(row, { drag: undefined, onReveal: undefined }))
+  }
+
+  function NativeRows({ view, ids, heading, unavailable }) {
     const slice = React.useMemo(() => projectList(view.props, ids), [view.props, ids])
     // The grouped and flat render functions have different hooks. The caller
     // keys this component per mode, so their hook state is never shared.
     const useNativeList = view.type
     const group = useNativeList(slice)
+    if (!isValidElement(group)) return null
     const rows = new Map()
-    collectRows(group.props.children, rows)
-    if (rows.size !== ids.length) throw new Error('Unsupported workspace row structure')
-    const items = ids.map(id => {
-      const row = rows.get(id)
-      if (!row) throw new Error('Incomplete workspace row projection')
-      // Retain DSH's drag-to-copy. A chronological list must not issue manual
-      // reorders or scroll the real workspace when the extra rows mount.
-      return h(Directory.Provider, { key: id, value: row.props.node.cwd },
-        cloneElement(row, { drag: undefined, onReveal: undefined }))
+    // A partial projection can be transient. Hide it, not the real workspace;
+    // do not permanently trip the error boundary on an incomplete snapshot.
+    if (!collectRows(group.props.children, rows, slice.open) ||
+        rows.size !== ids.length || ids.some(id => !rows.has(id))) return null
+    const paths = ids.map(id => rows.get(id).props.node.cwd)
+    const names = directoryLabels(paths)
+    const items = ids.map((id, i) => {
+      const directory = { path: paths[i], name: names[i], distinct: names[i].length > 1 && names[i].includes('/') }
+      return h(CheckedRow, { key: id, row: rows.get(id), directory, useSessionAccess: slice.useSessionAccess })
     })
     return cloneElement(group, { className: 'drs-body' },
-      h('div', { role: 'tree', className: 'drs-list', 'aria-label': heading }, items))
+      h('div', { role: 'tree', className: 'drs-list', 'aria-label': heading }, items),
+      h('p', { className: 'drs-unavailable' }, unavailable))
   }
 
-  function Recent({ view, t, defaultLimit }) {
+  // Access is evaluated by the host hook, not inferred from reachability or row time.
+  // This component always has a real id, including on the very first visit.
+  function Previous({ props, pair, history, suspended, t, toggle, invalidate }) {
+    const { list, rowState, open, useSessionAccess } = props
+    const [current, previous] = pair
+    const activeAllowed = useSessionAccess(current, 'session/follow')
+    const targetAllowed = useSessionAccess(previous ?? current, 'session/follow')
+    const target = previous && list.byId[previous]
+    const available = activeAllowed && targetAllowed && target && !suspended &&
+      list.byId[current]?.retainedBy?.mainView > 0 && !(target.retainedBy?.mainView > 0)
+    const button = React.useRef(null)
+    const enter = React.useRef('idle')
+    React.useLayoutEffect(() => {
+      const hadHistory = history.current.length > 0
+      history.current = !activeAllowed ? [] : targetAllowed ? pair : [current]
+      // Permissions can change independently of the list. Forget rejected ids
+      // in the memoized selection too, so reauthorization never revives a target.
+      if (hadHistory && (!activeAllowed || (previous && !targetAllowed))) invalidate()
+    }, [activeAllowed, targetAllowed, current, previous, pair, history, invalidate])
+    const attach = React.useCallback(node => {
+      const old = button.current
+      if (!node && old && old.ownerDocument.activeElement === old) toggle.current?.focus({ preventScroll: true })
+      button.current = node
+    }, [toggle])
+    if (!available) return null
+    const label = `${t('back')}: ${target.title?.trim() || t('untitled')}`
+    return h('button', { ref: attach, className: 'drs-back', type: 'button', title: label, 'aria-label': label,
+      // Repeated keypress events can otherwise bounce back and forth before
+      // a single Enter key is released. Do not debounce mouse or AT clicks.
+      onKeyDown: e => { if (e.key === 'Enter' && !e.repeat) enter.current = 'down' },
+      onKeyUp: e => { if (e.key === 'Enter') enter.current = 'idle' },
+      onBlur: () => { enter.current = 'idle' },
+      onClick: e => {
+        if (e.detail === 0 && enter.current !== 'idle') {
+          if (enter.current === 'used') { e.preventDefault(); e.stopPropagation(); return }
+          enter.current = 'used'
+        }
+        if (history.current[1] !== previous || !list.byId[current]?.retainedBy?.mainView ||
+            list.byId[previous]?.retainedBy?.mainView > 0 ||
+            keptRows(list, rowState.archivedSessionIds, pair, 2).length !== 2) return
+        open(previous)
+      } },
+    h('svg', { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor',
+      strokeWidth: 1.45, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+    h('path', { d: 'M6.25 2.75 2.5 6.5l3.75 3.75M3 6.5h6.5a3.5 3.5 0 0 1 0 7H8' })))
+  }
+
+  function Recent({ view, t, defaultLimit, history }) {
     const [folded, setFolded] = React.useState(() => read('folded') === '1')
     const [choice, setChoice] = React.useState(() => read('rows'))
     const limit = limitOf(choice, defaultLimit)
-    const { list, rowState } = view.props
-    const ids = React.useMemo(() => recentIds(list.ids, list.byId, rowState.archivedSessionIds, limit),
-      [list.ids, list.byId, rowState.archivedSessionIds, limit])
+    const { list, rowState, usePanelInfo } = view.props
+    const suspended = usePanelInfo(info => info.activePanelId !== null)
+    const archived = rowState.archivedSessionIds
+    const toggle = React.useRef(null)
+    const [hold, setHold] = React.useState(null)
+    const [epoch, invalidate] = React.useReducer(value => value + 1, 0)
+    const pair = React.useMemo(() => foregroundPair(list, archived, history.current, suspended),
+      [list.ids, list.byId, archived, suspended, history, epoch])
+    React.useLayoutEffect(() => { if (!pair.length) history.current = [] }, [pair, history])
+    const ids = React.useMemo(() => {
+      if (folded) return null
+      if (hold) return keptRows(list, archived, hold.ids, limit)
+      return recentIds(list.ids, list.byId, archived, limit)
+    }, [list.ids, list.byId, archived, limit, folded, hold])
+    const visible = React.useMemo(() => folded ? hasRows(list, archived) : !!ids.length,
+      [folded, list.ids, list.byId, archived, ids])
+    // Only freeze ordinary ranking. Disappearing rows, permissions and native
+    // statuses stay live. A pointer leaving must not cancel a keyboard selection.
+    const freeze = (key, value) => setHold(old => {
+      if (!value && !old) return null
+      if (old?.[key] === value) return old
+      const next = { ids, ...old, [key]: value }
+      return next.pointer || next.keyboard ? next : null
+    })
+    const releasePointer = e => {
+      if (e.pointerType !== 'touch' && hold?.pointer === e.pointerId + 1) freeze('pointer', false)
+    }
+    React.useLayoutEffect(() => {
+      if (hold && (!visible || !ids?.length)) setHold(null)
+    }, [hold, visible, ids])
     const target = React.useId()
-    if (!ids.length) return null
+    if (!visible) return null
     const heading = t('heading')
     return h('section', { className: 'drs-group', 'aria-label': heading },
       h('style', null, css),
       h('div', { className: 'drs-heading' },
-        h('button', { className: 'drs-toggle', type: 'button', title: t('order'),
-          'aria-expanded': !folded, 'aria-controls': target,
+        h('button', { ref: toggle, className: 'drs-toggle', type: 'button', title: t('order'),
+          'aria-label': heading, 'aria-expanded': !folded, 'aria-controls': target,
           onClick: () => {
             remember('folded', folded ? null : '1')
+            setHold(null)
             setFolded(!folded)
           } },
         h('svg', { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none',
           stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
-        h('path', { d: 'm4.25 6.25 3.75 3.6 3.75-3.6' })), heading),
+        h('path', { d: 'm4.25 6.25 3.75 3.6 3.75-3.6' })),
+        h('span', { className: 'drs-title' }, heading), h('span', { className: 'drs-short' }, t('short'))),
+        pair.length > 0 && h(Previous, { props: view.props, pair, history, suspended, t, toggle, invalidate }),
         h('select', { className: 'drs-count', 'aria-label': t('limit'), title: t('limit'), value: limit,
           onChange: e => {
             const n = limitOf(e.target.value, defaultLimit)
             const next = n === defaultLimit ? null : n
             remember('rows', next)
+            setHold(null)
             setChoice(next)
           } },
         Array.from({ length: MAX_ROWS }, (_, i) => h('option', { key: i + 1, value: i + 1 }, t('count', { n: i + 1 }))))),
-      h('div', { id: target, hidden: folded }, !folded && h(NativeRows, {
-        key: Array.isArray(view.props.sessionIds) ? 'flat' : 'grouped', view, ids, heading,
+      h('div', { className: 'drs-content', id: target, hidden: folded,
+        onPointerOver: e => { if (e.pointerType !== 'touch') freeze('pointer', e.pointerId + 1) },
+        onPointerLeave: releasePointer, onPointerCancel: releasePointer,
+        onFocus: e => { if (e.target.matches(':focus-visible')) freeze('keyboard', true) },
+        onKeyDownCapture: () => freeze('keyboard', true),
+        onBlur: e => { if (!e.currentTarget.contains(e.relatedTarget)) freeze('keyboard', false) },
+      }, !folded && h(NativeRows, {
+        key: Array.isArray(view.props.sessionIds) ? 'flat' : 'grouped', view, ids, heading, unavailable: t('unavailable'),
       })))
   }
 
   class Guard extends React.Component {
     state = { failed: false }
     static getDerivedStateFromError() { return { failed: true } }
-    componentDidCatch(error) { console.warn('[dsh-recent-sessions] Using the original workspace list.', error) }
+    componentDidCatch() { console.warn('[dsh-recent-sessions] Using the original workspace list.') }
     render() { return this.state.failed ? this.props.fallback : this.props.children }
   }
 
@@ -180,31 +338,59 @@ function sidebar(React, css, model) {
     // The workspace slot is single and is the sole owner allowed to render the
     // row slots. Decorate its existing render in place, never claim another
     // slot's children, re-register the shell, or touch the application DOM.
-    const useBrowser = browser.component
+    const useBrowser = browser.component[owner]?.original ?? browser.component
     const defaults = config?.defaultLimit
-    const subscribe = fn => defaults?.subscribe?.(fn) ?? (() => {})
-    const snapshot = () => limitOf(defaults?.get?.())
     let live = true
-    function WithRecent(props) {
-      const defaultLimit = React.useSyncExternalStore(subscribe, snapshot, snapshot)
-      const result = useBrowser(props)
-      if (!live || !props.wide || !isValidElement(result)) return result
+    // A later extension may retain our component after we release the slot.
+    // Retire already mounted consumers as well as future renders of that copy.
+    const mounts = new Set()
+    const subscribe = fn => {
+      if (!live) return () => {}
+      const stop = defaults?.subscribe?.(fn)
+      const detach = () => { if (mounts.delete(retire)) stop?.() }
+      const retire = () => { detach(); fn() }
+      mounts.add(retire)
+      return detach
+    }
+    const snapshot = () => live ? limitOf(defaults?.get?.()) : 0
+    // Version-specific adapter. Isolate inspection from all model and action logic.
+    function projectBrowser(result, defaultLimit, history) {
       const children = result.props.children
       if (!Array.isArray(children)) return result
       const area = children.find(child => isValidElement(child) && child.props['data-sidebar-list-area'] !== undefined)
       const view = area?.props.children
-      if (!isValidElement(view) || typeof view.type !== 'function' || !showsRecent(view.props)) return result
-      const section = h(Guard, { key: 'recent', fallback: null }, h(Recent, { view, t, defaultLimit }))
+      if (!isValidElement(view) || !callable(view.type) || typeof view.props.open !== 'function' ||
+          typeof view.props.usePanelInfo !== 'function' || typeof view.props.useSessionAccess !== 'function' ||
+          !showsRecent(view.props)) return result
+      if (!rendererIds.has(view.type)) rendererIds.set(view.type, ++rendererId)
+      const section = h(Guard, { key: `recent:${rendererIds.get(view.type)}`, fallback: null },
+        h(Recent, { view, t, defaultLimit, history }))
       const next = cloneElement(area, {}, section, view)
       return cloneElement(result, {}, ...children.map(child => child === area ? next : child))
+    }
+    function WithRecent(props) {
+      const history = React.useRef([])
+      const defaultLimit = React.useSyncExternalStore(subscribe, snapshot, snapshot)
+      const result = useBrowser(props)
+      React.useLayoutEffect(() => { if (!live) history.current = [] }, [defaultLimit])
+      if (!live || !props.wide || !isValidElement(result)) return result
+      return projectBrowser(result, defaultLimit, history)
     }
     function Workspace(props) {
       return h(Guard, { fallback: h(useBrowser, props) }, h(WithRecent, props))
     }
+    const waiting = new Set()
+    Object.defineProperty(Workspace, owner, { value: { original: useBrowser, waiting, active: () => live } })
     browser.component = Workspace
     return () => {
+      if (!live) return
       live = false
-      if (browser.component === Workspace) browser.component = useBrowser
+      if (browser.component === Workspace) Reflect.set(browser, 'component', useBrowser)
+      for (const retire of mounts) retire()
+      // Let the old locale and trailing entry finish disposal before a still
+      // active replacement can claim them. Never supersede an unrelated owner.
+      if (browser.component === useBrowser) for (const resume of waiting) queueMicrotask(resume)
+      waiting.clear()
     }
   }
 
@@ -215,17 +401,40 @@ function sidebar(React, css, model) {
       // Locale registration also refreshes mounted slot consumers on hot load.
       ctx.slots.inject(trailing, function* () {
         const browser = ctx.slots.entries(slot).find(entry => entry.children?.[trailing] && entry.locale === 'workspace')
-        if (!browser || typeof browser.component !== 'function' || Object.isFrozen(browser)) {
-          console.warn('[dsh-recent-sessions] No compatible workspace browser registered.')
-          return
+        const original = browser?.component?.[owner]?.original ?? browser?.component
+        let disposed = false
+        let release
+        const start = () => {
+          if (disposed) return
+          const field = browser && Object.getOwnPropertyDescriptor(browser, 'component')
+          if (!field?.writable || !callable(field.value)) {
+            console.warn('[dsh-recent-sessions] No compatible workspace browser registered.')
+            return
+          }
+          const current = field.value[owner]
+          if ((current?.original ?? field.value) !== original) return
+          if (current?.active()) {
+            current.waiting.add(start)
+            release = () => current.waiting.delete(start)
+            return
+          }
+          const undo = []
+          release = () => { for (const stop of undo.splice(0).reverse()) stop() }
+          try {
+            undo.push(ctx.locale.register(ns, messages))
+            undo.push(ctx.slots.register({ name: trailing, id: ns, order: -10 }, Folder))
+            undo.push(extend(browser, ctx.locale.bind(ns), config))
+          } catch {
+            release()
+            console.warn('[dsh-recent-sessions] Could not attach; keeping the original workspace list.')
+          }
         }
-        yield ctx.locale.register(ns, messages)
-        yield ctx.slots.register({ name: trailing, id: ns, order: -10 }, Folder)
-        yield extend(browser, ctx.locale.bind(ns), config)
+        start()
+        yield () => { disposed = true; release?.() }
       })
     },
   }
 }
-    return sidebar(require('react'), ".drs-group {\n  container-type: inline-size;\n  margin-block-end: 6px;\n  color: var(--dsw-alias-label-primary);\n}\n.drs-heading {\n  display: flex;\n  align-items: center;\n  min-height: 32px;\n  padding-inline: 3px 6px;\n  gap: 4px;\n}\n.drs-toggle, .drs-count {\n  border: 0;\n  background: transparent;\n  border-radius: 8px;\n  color: inherit;\n  font: inherit;\n  cursor: pointer;\n  min-height: 28px;\n}\n.drs-toggle {\n  display: flex;\n  flex: 1;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n  min-height: 32px;\n  padding: 0 9px;\n  font-size: 14px;\n  line-height: 20px;\n  white-space: nowrap;\n}\n.drs-toggle svg { color: var(--dsw-alias-label-secondary); flex: none; }\n.drs-toggle[aria-expanded=\"false\"] svg { transform: rotate(-90deg); }\n@media (prefers-reduced-motion: no-preference) {\n  .drs-toggle svg { transition: transform 140ms ease-out; }\n}\n.drs-count {\n  flex: none;\n  padding-inline: 4px;\n  color: var(--dsw-alias-label-secondary);\n  font-size: 12px;\n  font-variant-numeric: tabular-nums;\n}\n.drs-count option { background: var(--dsw-alias-bg-overlay); color: var(--dsw-alias-label-primary); }\n.drs-toggle:focus-visible, .drs-count:focus-visible {\n  outline: 2px solid var(--dsw-alias-brand-primary);\n  outline-offset: -2px;\n}\n@media (hover: hover) {\n  .drs-toggle:hover, .drs-count:hover { background: var(--dsw-alias-interactive-bg-hover); }\n}\n.drs-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; margin-top: 2px; }\n.drs-folder {\n  display: inline-flex;\n  order: -1;\n  align-items: center;\n  gap: 3px;\n  max-width: min(76px, 26cqi);\n  color: var(--dsw-alias-label-secondary);\n  font-size: 11px;\n  line-height: 16px;\n}\n.drs-folder svg { flex: none; }\n.drs-folder bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n@container (width < 230px) { .drs-folder svg { display: none; } }\n@container (width < 205px) { .drs-folder { display: none; } }\n", { MAX_ROWS, folderName, limitOf, projectList, recentIds, showsRecent })
+    return sidebar(require('react'), ".drs-group {\n  container-type: inline-size;\n  margin-block-end: 6px;\n  color: var(--dsw-alias-label-primary);\n}\n/* Hide only an expanded group with no valid projection. Keep its toggle\n   mounted so a folded group remains keyboard accessible. */\n.drs-group:has(> .drs-content:not([hidden]):empty) { display: none; }\n.drs-unavailable { margin: 4px 10px 8px; color: var(--dsw-alias-label-secondary); font-size: 12px; }\n.drs-list:not(:empty) + .drs-unavailable { display: none; }\n.drs-heading {\n  display: flex;\n  align-items: center;\n  min-height: 32px;\n  padding-inline: 3px 6px;\n  gap: 4px;\n}\n.drs-toggle, .drs-count, .drs-back {\n  border: 0;\n  background: transparent;\n  border-radius: 8px;\n  color: inherit;\n  font: inherit;\n  cursor: pointer;\n  min-height: 28px;\n}\n.drs-toggle {\n  display: flex;\n  flex: 1;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n  min-height: 32px;\n  padding: 0 9px;\n  font-size: 14px;\n  line-height: 20px;\n  white-space: nowrap;\n}\n.drs-toggle svg { color: var(--dsw-alias-label-secondary); flex: none; }\n.drs-title, .drs-short { overflow: hidden; text-overflow: ellipsis; }\n.drs-short { display: none; }\n@container (width < 246px) {\n  .drs-title { display: none; }\n  .drs-short { display: block; }\n}\n.drs-back {\n  display: inline-grid;\n  place-items: center;\n  flex: 0 0 28px;\n  padding: 0;\n  color: var(--dsw-alias-label-secondary);\n}\n@container (width < 195px) {\n  .drs-heading { padding-inline: 0; gap: 0; }\n  .drs-toggle { padding-inline: 2px; gap: 2px; }\n  .drs-heading .drs-count { padding-inline: 0; }\n}\n.drs-toggle[aria-expanded=\"false\"] svg { transform: rotate(-90deg); }\n@media (prefers-reduced-motion: no-preference) {\n  .drs-toggle svg { transition: transform 140ms ease-out; }\n}\n.drs-count {\n  flex: none;\n  padding-inline: 4px;\n  color: var(--dsw-alias-label-secondary);\n  font-size: 12px;\n  font-variant-numeric: tabular-nums;\n}\n.drs-count option { background: var(--dsw-alias-bg-overlay); color: var(--dsw-alias-label-primary); }\n.drs-toggle:focus-visible, .drs-count:focus-visible, .drs-back:focus-visible {\n  outline: 2px solid var(--dsw-alias-brand-primary);\n  outline-offset: -2px;\n}\n@media (hover: hover) {\n  .drs-toggle:hover, .drs-count:hover, .drs-back:hover { background: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, currentColor 8%, transparent)); }\n}\n.drs-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; margin-top: 2px; }\n.drs-folder {\n  display: inline-flex;\n  order: -1;\n  align-items: center;\n  gap: 3px;\n  max-width: min(76px, 26cqi);\n  color: var(--dsw-alias-label-secondary);\n  font-size: 11px;\n  line-height: 16px;\n}\n.drs-folder svg { flex: none; }\n.drs-distinct { max-width: min(110px, 33cqi); }\n.drs-distinct svg { display: none; }\n.drs-folder bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n@container (width < 230px) { .drs-folder svg { display: none; } }\n@container (width < 205px) { .drs-folder { display: none; } }\n", { MAX_ROWS, directoryLabels, eligible, folderName, foregroundPair, hasRows, keptRows, limitOf, projectList, recentIds, showsRecent })
   },
 })
