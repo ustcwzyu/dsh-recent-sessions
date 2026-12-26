@@ -15,6 +15,13 @@ test('host schema agrees with the client on the default and bounds', () => {
   for (const defaultLimit of [0, 21, 1.5, '10']) assert.throws(() => Config({ defaultLimit }))
 })
 
+test('declares the two verified DSH prereleases and keeps official packages as peers', () => {
+  assert.equal(manifest.engines.dsh, '0.3.0-rc.4 || 0.3.0-rc.5')
+  assert.equal(manifest.dependencies, undefined)
+  assert.match(manifest.peerDependencies['@deepseek-ai/schemastery'], /^\^3\.20/)
+  assert.equal(manifest.devDependencies['@deepseek-ai/schemastery'], '3.20.1')
+})
+
 test('installed client registers the same package as the patch without boot side effects', () => {
   const registrations = []
   runInNewContext(text(manifest.exports['./client']), {
