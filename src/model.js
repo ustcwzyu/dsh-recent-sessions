@@ -101,6 +101,20 @@ export function showsRecent(view) {
     (Array.isArray(view.workspaces) || Array.isArray(view.sessionIds))
 }
 
+// The native list view is the only child that owns both the row hooks and a
+// ready Session catalogue. DSH 0.4 can place it beside a search-results slot.
+export function compatibleView(props) {
+  return typeof props?.open === 'function' && typeof props?.usePanelInfo === 'function' &&
+    typeof props?.useSessionAccess === 'function' && showsRecent(props)
+}
+
+// Older DSH releases pass one view element; 0.4 passes an array of siblings
+// (including a false placeholder when the search box is idle). Accept both.
+export function findViewIndex(children, valid) {
+  const items = Array.isArray(children) ? children : [children]
+  return items.findIndex(valid)
+}
+
 const ignore = () => {}
 
 // Feed a read-only slice to the native list. It owns activity, child status,

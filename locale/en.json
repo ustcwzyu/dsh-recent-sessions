@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Recent sessions",
-    "description": "Shows unarchived sessions by last update. Return to the previous session in this window, collapse the list or choose 1–20 rows (default 5). Hover for the directory or right-click for native actions. For DSH 0.3.0-rc.4 and 0.3.0-rc.5."
+    "description": "Shows unarchived sessions by last update. Return to the previous session in this window, collapse the list or choose 1–20 rows (default 5). Hover for the directory or right-click for native actions. For DSH 0.3.0-rc.4, 0.3.0-rc.5 and 0.4.0-rc.1."
   },
   "config": { "defaultLimit": "Default number of sessions (1–20) before a local choice is made." }
 }

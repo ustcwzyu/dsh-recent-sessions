@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { MAX_ROWS, limitOf, recentIds, projectList, showsRecent, folderName } from '../src/model.js'
+import { MAX_ROWS, limitOf, recentIds, projectList, showsRecent, folderName, compatibleView, findViewIndex } from '../src/model.js'
 
 const history = (n) => {
   const ids = Array.from({ length: n }, (_, i) => `s${i}`)
@@ -76,6 +76,16 @@ test('search, archived-only and incomplete snapshots do not show the extra group
   assert.equal(showsRecent({ query: 'a', workspaces: [] }), false)
   assert.equal(showsRecent({ ...view, rowState: { archivedFilter: 'only' } }), false)
   assert.equal(showsRecent({ ...view, workspaces: undefined, sessionIds: [] }), true)
+})
+
+test('finds the native list in single-child and DSH 0.4 sibling layouts', () => {
+  const view = { ...listView(history(2)), open() {}, usePanelInfo() {}, useSessionAccess() {} }
+  assert.equal(compatibleView(view), true)
+  assert.equal(findViewIndex(view, compatibleView), 0)
+  assert.equal(findViewIndex([false, view], compatibleView), 1)
+  assert.equal(findViewIndex([{ ...view, workspaceReady: false }, view], compatibleView), 1)
+  assert.equal(findViewIndex([false, { ...view, open: undefined }], compatibleView), -1)
+  assert.equal(compatibleView({ ...view, rowState: { ...view.rowState, archivedFilter: 'only' } }), false)
 })
 
 test('projects more than five rows without overriding real workspace state or menu actions', () => {

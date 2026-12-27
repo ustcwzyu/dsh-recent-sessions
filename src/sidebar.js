@@ -2,7 +2,7 @@
 export function sidebar(React, css, model) {
   const { createElement: h, cloneElement, isValidElement, Children } = React
   const { MAX_ROWS, limitOf, recentIds, projectList, showsRecent, directoryLabels,
-    foregroundPair, hasRows, keptRows } = model
+    foregroundPair, hasRows, keptRows, compatibleView, findViewIndex } = model
   const slot = 'sidebar.workspaces'
   const trailing = 'sidebar.session.row.trailing'
   const ns = 'dsh-recent-sessions'
@@ -239,14 +239,16 @@ export function sidebar(React, css, model) {
       const children = result.props.children
       if (!Array.isArray(children)) return result
       const area = children.find(child => isValidElement(child) && child.props['data-sidebar-list-area'] !== undefined)
-      const view = area?.props.children
-      if (!isValidElement(view) || !callable(view.type) || typeof view.props.open !== 'function' ||
-          typeof view.props.usePanelInfo !== 'function' || typeof view.props.useSessionAccess !== 'function' ||
-          !showsRecent(view.props)) return result
+      const areaChildren = Array.isArray(area?.props.children) ? area.props.children : [area?.props.children]
+      const viewIndex = findViewIndex(areaChildren, child =>
+        isValidElement(child) && callable(child.type) && compatibleView(child.props))
+      if (!area || viewIndex < 0) return result
+      const view = areaChildren[viewIndex]
       if (!rendererIds.has(view.type)) rendererIds.set(view.type, ++rendererId)
       const section = h(Guard, { key: `recent:${rendererIds.get(view.type)}`, fallback: null },
         h(Recent, { view, t, defaultLimit, history }))
-      const next = cloneElement(area, {}, section, view)
+      const next = cloneElement(area, {}, ...areaChildren.flatMap((child, index) =>
+        index === viewIndex ? [section, view] : [child]))
       return cloneElement(result, {}, ...children.map(child => child === area ? next : child))
     }
     function WithRecent(props) {

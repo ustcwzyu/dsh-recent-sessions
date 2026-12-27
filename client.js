@@ -5,6 +5,11 @@ window.__ModuleLoader__.load({
     const ignore = () => {}
 const MAX_ROWS = 20
 
+function compatibleView(props) {
+  return typeof props?.open === 'function' && typeof props?.usePanelInfo === 'function' &&
+    typeof props?.useSessionAccess === 'function' && showsRecent(props)
+}
+
 function directoryLabels(paths) {
   const parts = paths.map(path => typeof path === 'string' ? path.split(/[\\/]+/).filter(Boolean) : [])
   return parts.map((own, index) => {
@@ -23,6 +28,11 @@ function directoryLabels(paths) {
 function eligible(row, id) {
   return !!row && (!row.id || row.id === id) && !row.blank && !row.archived &&
     row.origin !== 'subagent' && row.origin !== 'side' && Number.isFinite(row.updatedAt)
+}
+
+function findViewIndex(children, valid) {
+  const items = Array.isArray(children) ? children : [children]
+  return items.findIndex(valid)
 }
 
 function folderName(path) {
@@ -121,7 +131,7 @@ function showsRecent(view) {
 function sidebar(React, css, model) {
   const { createElement: h, cloneElement, isValidElement, Children } = React
   const { MAX_ROWS, limitOf, recentIds, projectList, showsRecent, directoryLabels,
-    foregroundPair, hasRows, keptRows } = model
+    foregroundPair, hasRows, keptRows, compatibleView, findViewIndex } = model
   const slot = 'sidebar.workspaces'
   const trailing = 'sidebar.session.row.trailing'
   const ns = 'dsh-recent-sessions'
@@ -358,14 +368,16 @@ function sidebar(React, css, model) {
       const children = result.props.children
       if (!Array.isArray(children)) return result
       const area = children.find(child => isValidElement(child) && child.props['data-sidebar-list-area'] !== undefined)
-      const view = area?.props.children
-      if (!isValidElement(view) || !callable(view.type) || typeof view.props.open !== 'function' ||
-          typeof view.props.usePanelInfo !== 'function' || typeof view.props.useSessionAccess !== 'function' ||
-          !showsRecent(view.props)) return result
+      const areaChildren = Array.isArray(area?.props.children) ? area.props.children : [area?.props.children]
+      const viewIndex = findViewIndex(areaChildren, child =>
+        isValidElement(child) && callable(child.type) && compatibleView(child.props))
+      if (!area || viewIndex < 0) return result
+      const view = areaChildren[viewIndex]
       if (!rendererIds.has(view.type)) rendererIds.set(view.type, ++rendererId)
       const section = h(Guard, { key: `recent:${rendererIds.get(view.type)}`, fallback: null },
         h(Recent, { view, t, defaultLimit, history }))
-      const next = cloneElement(area, {}, section, view)
+      const next = cloneElement(area, {}, ...areaChildren.flatMap((child, index) =>
+        index === viewIndex ? [section, view] : [child]))
       return cloneElement(result, {}, ...children.map(child => child === area ? next : child))
     }
     function WithRecent(props) {
@@ -435,6 +447,6 @@ function sidebar(React, css, model) {
     },
   }
 }
-    return sidebar(require('react'), ".drs-group {\n  container-type: inline-size;\n  margin-block-end: 6px;\n  color: var(--dsw-alias-label-primary);\n}\n/* Hide only an expanded group with no valid projection. Keep its toggle\n   mounted so a folded group remains keyboard accessible. */\n.drs-group:has(> .drs-content:not([hidden]):empty) { display: none; }\n.drs-unavailable { margin: 4px 10px 8px; color: var(--dsw-alias-label-secondary); font-size: 12px; }\n.drs-list:not(:empty) + .drs-unavailable { display: none; }\n.drs-heading {\n  display: flex;\n  align-items: center;\n  min-height: 32px;\n  padding-inline: 3px 6px;\n  gap: 4px;\n}\n.drs-toggle, .drs-count, .drs-back {\n  border: 0;\n  background: transparent;\n  border-radius: 8px;\n  color: inherit;\n  font: inherit;\n  cursor: pointer;\n  min-height: 28px;\n}\n.drs-toggle {\n  display: flex;\n  flex: 1;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n  min-height: 32px;\n  padding: 0 9px;\n  font-size: 14px;\n  line-height: 20px;\n  white-space: nowrap;\n}\n.drs-toggle svg { color: var(--dsw-alias-label-secondary); flex: none; }\n.drs-title, .drs-short { overflow: hidden; text-overflow: ellipsis; }\n.drs-short { display: none; }\n@container (width < 246px) {\n  .drs-title { display: none; }\n  .drs-short { display: block; }\n}\n.drs-back {\n  display: inline-grid;\n  place-items: center;\n  flex: 0 0 28px;\n  padding: 0;\n  color: var(--dsw-alias-label-secondary);\n}\n@container (width < 195px) {\n  .drs-heading { padding-inline: 0; gap: 0; }\n  .drs-toggle { padding-inline: 2px; gap: 2px; }\n  .drs-heading .drs-count { padding-inline: 0; }\n}\n.drs-toggle[aria-expanded=\"false\"] svg { transform: rotate(-90deg); }\n@media (prefers-reduced-motion: no-preference) {\n  .drs-toggle svg { transition: transform 140ms ease-out; }\n}\n.drs-count {\n  flex: none;\n  padding-inline: 4px;\n  color: var(--dsw-alias-label-secondary);\n  font-size: 12px;\n  font-variant-numeric: tabular-nums;\n}\n.drs-count option { background: var(--dsw-alias-bg-overlay); color: var(--dsw-alias-label-primary); }\n.drs-toggle:focus-visible, .drs-count:focus-visible, .drs-back:focus-visible {\n  outline: 2px solid var(--dsw-alias-brand-primary);\n  outline-offset: -2px;\n}\n@media (hover: hover) {\n  .drs-toggle:hover, .drs-count:hover, .drs-back:hover { background: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, currentColor 8%, transparent)); }\n}\n.drs-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; margin-top: 2px; }\n.drs-folder {\n  display: inline-flex;\n  order: -1;\n  align-items: center;\n  gap: 3px;\n  max-width: min(76px, 26cqi);\n  color: var(--dsw-alias-label-secondary);\n  font-size: 11px;\n  line-height: 16px;\n}\n.drs-folder svg { flex: none; }\n.drs-distinct { max-width: min(110px, 33cqi); }\n.drs-distinct svg { display: none; }\n.drs-folder bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n@container (width < 230px) { .drs-folder svg { display: none; } }\n@container (width < 205px) { .drs-folder { display: none; } }\n", { MAX_ROWS, directoryLabels, eligible, folderName, foregroundPair, hasRows, keptRows, limitOf, projectList, recentIds, showsRecent })
+    return sidebar(require('react'), ".drs-group {\n  container-type: inline-size;\n  margin-block-end: 6px;\n  color: var(--dsw-alias-label-primary);\n}\n/* Hide only an expanded group with no valid projection. Keep its toggle\n   mounted so a folded group remains keyboard accessible. */\n.drs-group:has(> .drs-content:not([hidden]):empty) { display: none; }\n.drs-unavailable { margin: 4px 10px 8px; color: var(--dsw-alias-label-secondary); font-size: 12px; }\n.drs-list:not(:empty) + .drs-unavailable { display: none; }\n.drs-heading {\n  display: flex;\n  align-items: center;\n  min-height: 32px;\n  padding-inline: 3px 6px;\n  gap: 4px;\n}\n.drs-toggle, .drs-count, .drs-back {\n  border: 0;\n  background: transparent;\n  border-radius: 8px;\n  color: inherit;\n  font: inherit;\n  cursor: pointer;\n  min-height: 28px;\n}\n.drs-toggle {\n  display: flex;\n  flex: 1;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n  min-height: 32px;\n  padding: 0 9px;\n  font-size: 14px;\n  line-height: 20px;\n  white-space: nowrap;\n}\n.drs-toggle svg { color: var(--dsw-alias-label-secondary); flex: none; }\n.drs-title, .drs-short { overflow: hidden; text-overflow: ellipsis; }\n.drs-short { display: none; }\n@container (width < 246px) {\n  .drs-title { display: none; }\n  .drs-short { display: block; }\n}\n.drs-back {\n  display: inline-grid;\n  place-items: center;\n  flex: 0 0 28px;\n  padding: 0;\n  color: var(--dsw-alias-label-secondary);\n}\n@container (width < 195px) {\n  .drs-heading { padding-inline: 0; gap: 0; }\n  .drs-toggle { padding-inline: 2px; gap: 2px; }\n  .drs-heading .drs-count { padding-inline: 0; }\n}\n.drs-toggle[aria-expanded=\"false\"] svg { transform: rotate(-90deg); }\n@media (prefers-reduced-motion: no-preference) {\n  .drs-toggle svg { transition: transform 140ms ease-out; }\n}\n.drs-count {\n  flex: none;\n  padding-inline: 4px;\n  color: var(--dsw-alias-label-secondary);\n  font-size: 12px;\n  font-variant-numeric: tabular-nums;\n}\n.drs-count option { background: var(--dsw-alias-bg-overlay); color: var(--dsw-alias-label-primary); }\n.drs-toggle:focus-visible, .drs-count:focus-visible, .drs-back:focus-visible {\n  outline: 2px solid var(--dsw-alias-brand-primary);\n  outline-offset: -2px;\n}\n@media (hover: hover) {\n  .drs-toggle:hover, .drs-count:hover, .drs-back:hover { background: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, currentColor 8%, transparent)); }\n}\n.drs-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; margin-top: 2px; }\n.drs-folder {\n  display: inline-flex;\n  order: -1;\n  align-items: center;\n  gap: 3px;\n  max-width: min(76px, 26cqi);\n  color: var(--dsw-alias-label-secondary);\n  font-size: 11px;\n  line-height: 16px;\n}\n.drs-folder svg { flex: none; }\n.drs-distinct { max-width: min(110px, 33cqi); }\n.drs-distinct svg { display: none; }\n.drs-folder bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n@container (width < 230px) { .drs-folder svg { display: none; } }\n@container (width < 205px) { .drs-folder { display: none; } }\n", { MAX_ROWS, compatibleView, directoryLabels, eligible, findViewIndex, folderName, foregroundPair, hasRows, keptRows, limitOf, projectList, recentIds, showsRecent })
   },
 })
